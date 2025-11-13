@@ -55,4 +55,15 @@ public interface UriTemplate {
    */
   String expandToString(Variables variables, ExpandOptions options);
 
+  /**
+   * Match the given URI to a map of variable values based on this template.
+   *
+   * <p> This method performs the reverse operation of {@link #expandToString(Variables)}, extracting
+   * variable values from a URI that matches this template pattern.
+   *
+   * @param uri the URI string to match against this template
+   * @return a map of variable names to their extracted values, or {@code null} if the URI does not match
+   */
+  java.util.Map<String, String> match(String uri);
+
 }

@@ -80,6 +80,47 @@ expansion is known as _simple string expansion_.
 
 NOTE: There are other <<expansion_styles,expansion styles>>, they differ from simple string expansion by their formatting and encoding.
 
+== Template matching
+
+You can use {@link io.vertx.uritemplate.UriTemplate#match} to extract variable values from a URI that matches a template pattern. This performs the reverse operation of template expansion.
+
+[source,$lang]
+----
+{@link examples.UriTemplateExamples#exampleMatch}
+----
+
+The method returns a `Map<String, String>` containing the extracted variable values, where keys are variable names and values are the decoded strings extracted from the URI.
+
+=== Matching query parameters
+
+You can also match URIs with query parameters:
+
+[source,$lang]
+----
+{@link examples.UriTemplateExamples#exampleMatchWithQuery}
+----
+
+=== Handling non-matching URIs
+
+When a URI doesn't match the template pattern, the method returns `null`:
+
+[source,$lang]
+----
+{@link examples.UriTemplateExamples#exampleMatchNoMatch}
+----
+
+=== Match operation notes
+
+The match operation supports all RFC 6570 operators including simple string expansion, path segment expansion, query parameter expansion, reserved expansion, fragment expansion, and others.
+
+The implementation uses greedy matching, consuming values up to the next literal delimiter or end of URI. This allows it to successfully match templates with list and map expansions that produce comma-separated or key=value formatted output.
+
+Some edge cases have inherent limitations:
+
+* **Path segment expansion without end delimiters**: Templates like `{/segments*}` at the end of a pattern cannot reliably distinguish between multiple path segments and a single value, as the explode modifier information is lost in the expanded URI.
+* **Ambiguous delimiters**: Since expansion uses commas and equals signs as delimiters without percent-encoding them, matching cannot distinguish between delimiter characters and data that happens to contain those characters.
+* **Return type**: The method returns `Map<String, String>`, meaning all extracted values are strings. List and map structures from the original expansion are captured as their string representation.
+
 Lists are expanded to a comma separated value
 
 [source,java]

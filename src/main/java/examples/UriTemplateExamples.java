@@ -45,4 +45,29 @@ public class UriTemplateExamples {
     query.put("lastName", "Cooper");
     variables.set("query", query);
   }
+
+  public void exampleMatch() {
+    UriTemplate template = UriTemplate.of("https://example.com/hotels/{hotel}/bookings/{booking}");
+    Map<String, String> result = template.match("https://example.com/hotels/1/bookings/42");
+    // result contains: {hotel=1, booking=42}
+    String hotelId = result.get("hotel");
+    String bookingId = result.get("booking");
+  }
+
+  public void exampleMatchWithQuery() {
+    UriTemplate template = UriTemplate.of("/search{?q,page}");
+    Map<String, String> result = template.match("/search?q=test&page=2");
+    // result contains: {q=test, page=2}
+    String query = result.get("q");
+    String page = result.get("page");
+  }
+
+  public void exampleMatchNoMatch() {
+    UriTemplate template = UriTemplate.of("/users/{user}/repos/{repo}");
+    Map<String, String> result = template.match("/projects/foo/bar");
+    // result is null when the URI doesn't match the template
+    if (result == null) {
+      System.out.println("URI does not match template");
+    }
+  }
 }

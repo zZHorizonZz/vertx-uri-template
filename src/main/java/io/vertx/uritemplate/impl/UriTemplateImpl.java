@@ -659,6 +659,274 @@ public class UriTemplateImpl implements UriTemplate {
     return sb.toString();
   }
 
+  @Override
+  public Map<String, String> match(String uri) {
+    if (uri == null) {
+      return null;
+    }
+
+    Map<String, String> result = new java.util.LinkedHashMap<>();
+    MatchContext ctx = new MatchContext(uri);
+
+    for (int i = 0; i < terms.size(); i++) {
+      Term term = terms.get(i);
+
+      if (term instanceof Literals) {
+        Literals literals = (Literals) term;
+        if (!ctx.matchLiteral(literals.value)) {
+          return null;
+        }
+      } else if (term instanceof Expression) {
+        Expression expression = (Expression) term;
+
+        // Determine the end delimiter by looking at the next term
+        String endDelimiter = null;
+        if (i + 1 < terms.size()) {
+          Term nextTerm = terms.get(i + 1);
+          if (nextTerm instanceof Literals) {
+            endDelimiter = ((Literals) nextTerm).value;
+          }
+        }
+
+        if (!matchExpression(ctx, expression, result, endDelimiter)) {
+          return null;
+        }
+      }
+    }
+
+    // Ensure we've consumed the entire URI
+    if (ctx.hasRemaining()) {
+      return null;
+    }
+
+    return result;
+  }
+
+  private boolean matchExpression(MatchContext ctx, Expression expression, Map<String, String> result, String endDelimiter) {
+    Operator operator = expression.operator;
+    List<Varspec> varspecs = expression.value;
+
+    // Skip the operator prefix if present
+    String prefix = operator.so.prefix;
+    if (!prefix.isEmpty() && !ctx.matchLiteral(prefix)) {
+      return false;
+    }
+
+    // Extract values based on operator type
+    String delimiter = operator.so.delimiter;
+
+    for (int i = 0; i < varspecs.size(); i++) {
+      Varspec varspec = varspecs.get(i);
+      boolean isLast = (i == varspecs.size() - 1);
+
+      // Determine what to match up to
+      String upTo;
+      if (!isLast) {
+        // More variables in this expression, match up to the delimiter
+        upTo = delimiter;
+      } else {
+        // Last variable in this expression, match up to the end delimiter or end of string
+        upTo = endDelimiter;
+      }
+
+      String value = extractValue(ctx, operator, varspec, upTo);
+      if (value == null) {
+        // Variable is optional in some cases
+        continue;
+      }
+
+      // Decode the value
+      String decoded = percentDecode(value);
+      result.put(varspec.varname, decoded);
+
+      // Skip delimiter between variables (but not after the last one)
+      if (!isLast && !delimiter.isEmpty()) {
+        if (!ctx.matchLiteral(delimiter)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  private String extractValue(MatchContext ctx, Operator operator, Varspec varspec, String endDelimiter) {
+    StringBuilder value = new StringBuilder();
+
+    while (ctx.hasRemaining()) {
+      // Check if we've hit the end delimiter (next literal term)
+      if (endDelimiter != null && ctx.startsWith(endDelimiter)) {
+        break;
+      }
+
+      char ch = ctx.peek();
+
+      // For query string operators, stop at '&' (next parameter)
+      if ((operator == Operator.FORM_STYLE_QUERY_EXPANSION || operator == Operator.FORM_STYLE_QUERY_CONTINUATION)
+          && ch == '&') {
+        break;
+      }
+
+      // Check if this character would need encoding based on operator's allowed set
+      // If it would need encoding but isn't encoded, it's likely a structural character
+      if (shouldStopAtCharacter(ch, operator, endDelimiter)) {
+        break;
+      }
+
+      ctx.read();
+      value.append(ch);
+    }
+
+    // Handle key=value format for query parameters
+    String result = value.toString();
+    if (operator == Operator.FORM_STYLE_QUERY_EXPANSION ||
+        operator == Operator.FORM_STYLE_QUERY_CONTINUATION ||
+        operator == Operator.PATH_STYLE_PARAMETER_EXPANSION) {
+
+      int eqPos = result.indexOf('=');
+      if (eqPos >= 0) {
+        // Extract value after '='
+        result = result.substring(eqPos + 1);
+      }
+    }
+
+    return result.isEmpty() ? null : result;
+  }
+
+  private boolean shouldStopAtCharacter(char ch, Operator operator, String endDelimiter) {
+    // If we have an explicit end delimiter, we rely on that, so don't stop at individual characters
+    if (endDelimiter != null && !endDelimiter.isEmpty()) {
+      return false;
+    }
+
+    // For operators that restrict characters, stop at major structural reserved characters
+    // but allow common data characters like comma and equals that appear in expanded values
+    switch (operator) {
+      case SIMPLE_STRING_EXPANSION:
+      case LABEL_EXPANSION_WITH_DOT_PREFIX:
+      case PATH_SEGMENT_EXPANSION:
+        // Stop at major structural characters but allow comma, equals, percent for data
+        return isMajorStructuralChar(ch);
+      case PATH_STYLE_PARAMETER_EXPANSION:
+      case FORM_STYLE_QUERY_EXPANSION:
+      case FORM_STYLE_QUERY_CONTINUATION:
+        // These operators have their own syntax rules
+        return Parser.isReserved(ch) && !isSyntaxChar(ch, operator);
+      case RESERVED_EXPANSION:
+      case FRAGMENT_EXPANSION:
+        // These allow all reserved characters
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  private boolean isMajorStructuralChar(char ch) {
+    // Major URI structural characters that should stop simple expansion matching
+    // Allow: comma (,), equals (=), percent (%), and other sub-delims
+    // Stop at: gen-delims like /, ?, #, [, ], @
+    return ch == '/' || ch == '?' || ch == '#' || ch == '[' || ch == ']' || ch == '@' || ch == ':';
+  }
+
+  private boolean isSyntaxChar(char ch, Operator operator) {
+    // Characters that are part of the operator's syntax
+    String delimiter = operator.so.delimiter;
+    String prefix = operator.so.prefix;
+    return ch == '=' || ch == ',' || ch == '%' ||
+           delimiter.indexOf(ch) >= 0 || prefix.indexOf(ch) >= 0;
+  }
+
+  private String percentDecode(String s) {
+    if (s == null || s.indexOf('%') < 0) {
+      return s;
+    }
+
+    StringBuilder result = new StringBuilder();
+    ByteBuffer bytes = ByteBuffer.allocate(s.length());
+    CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+
+    int i = 0;
+    while (i < s.length()) {
+      char ch = s.charAt(i);
+
+      if (ch == '%' && i + 2 < s.length() && isHEXDIG(s.charAt(i + 1)) && isHEXDIG(s.charAt(i + 2))) {
+        // Collect all consecutive percent-encoded bytes
+        bytes.clear();
+        while (ch == '%' && i + 2 < s.length() && isHEXDIG(s.charAt(i + 1)) && isHEXDIG(s.charAt(i + 2))) {
+          int b = Integer.parseInt(s.substring(i + 1, i + 3), 16);
+          bytes.put((byte) b);
+          i += 3;
+          if (i < s.length()) {
+            ch = s.charAt(i);
+          } else {
+            break;
+          }
+        }
+
+        // Decode the bytes
+        bytes.flip();
+        try {
+          CharBuffer chars = decoder.decode(bytes);
+          result.append(chars);
+        } catch (Exception e) {
+          // If decoding fails, keep the original encoded form
+          bytes.flip();
+          while (bytes.hasRemaining()) {
+            byte b = bytes.get();
+            result.append('%');
+            result.append(String.format("%02X", b & 0xFF));
+          }
+        }
+        decoder.reset();
+      } else {
+        result.append(ch);
+        i++;
+      }
+    }
+
+    return result.toString();
+  }
+
+  private static class MatchContext {
+    private final String uri;
+    private int pos;
+
+    MatchContext(String uri) {
+      this.uri = uri;
+      this.pos = 0;
+    }
+
+    boolean hasRemaining() {
+      return pos < uri.length();
+    }
+
+    char peek() {
+      if (pos >= uri.length()) {
+        throw new IllegalStateException();
+      }
+      return uri.charAt(pos);
+    }
+
+    char read() {
+      if (pos >= uri.length()) {
+        throw new IllegalStateException();
+      }
+      return uri.charAt(pos++);
+    }
+
+    boolean matchLiteral(String literal) {
+      if (uri.startsWith(literal, pos)) {
+        pos += literal.length();
+        return true;
+      }
+      return false;
+    }
+
+    boolean startsWith(String s) {
+      return uri.startsWith(s, pos);
+    }
+  }
+
   private static void encodeString(String s, CharSet allowedSet, boolean allowPctEncoded, StringBuilder buff) {
     int i = 0;
     while (i < s.length()) {
